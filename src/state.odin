@@ -151,6 +151,10 @@ Game_State :: struct {
 	jp_font:            JP_Font,
 }
 
+ui_scale :: proc(sw, sh: f32) -> f32 {
+	return max(f32(0.5), min(sw / f32(WINDOW_WIDTH), sh / f32(WINDOW_HEIGHT)))
+}
+
 init_game_state :: proc() -> Game_State {
 	g := Game_State{
 		scene              = .Driving_Forward,
@@ -171,7 +175,7 @@ init_game_state :: proc() -> Game_State {
 		BTN_TEXT_ROAD, BTN_TEXT_CAR, PROMPT_BTN_YES, PROMPT_BTN_NO,
 		ARRIVAL_BTN_TEXT, ARRIVAL_THANK_YOU_TEXT, ROAD_PROMPT_TEXT, REPEAT_GREETING_TEXT,
 	)
-	g.jp_font = load_jp_font(28, ui_glyphs)
+	g.jp_font = load_jp_font(48, ui_glyphs)
 
 	return g
 }

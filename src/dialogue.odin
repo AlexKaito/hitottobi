@@ -291,13 +291,24 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 	}
 
 	d := &g.dialogue
+	s := ui_scale(sw, sh)
+
+	// Shared scaled metrics (matches 1280x720 1:1, scales proportionally on fullscreen)
+	box_margin := DIALOGUE_BOX_MARGIN * s
+	pad_x := f32(18.0) * s
+	pad_y := f32(16.0) * s
+	border_thick := max(f32(1.0), s)
+	dlg_font_size := DIALOGUE_FONT_SIZE * s
+	choice_font_size := CHOICE_FONT_SIZE * s
+	text_spacing := f32(1.0) * s
+	line_spacing := f32(6.0) * s
 
 	// 1. Character dialogue box at bottom-right (adjustable via DIALOGUE_BOX_* constants)
 	box_w := sw * DIALOGUE_BOX_WIDTH_RATIO
 	box_h := sh * DIALOGUE_BOX_HEIGHT_RATIO
 	box := rl.Rectangle{
-		x      = sw - box_w - DIALOGUE_BOX_MARGIN,
-		y      = sh - box_h - DIALOGUE_BOX_MARGIN,
+		x      = sw - box_w - box_margin,
+		y      = sh - box_h - box_margin,
 		width  = box_w,
 		height = box_h,
 	}
@@ -318,10 +329,8 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 	box_alpha := clamp(d.box_alpha, f32(0.0), f32(1.0))
 	if box_alpha > 0.001 && (show_repeat_greeting || show_thank_you || passage != nil) {
 		rl.DrawRectangleRec(box, rl.Color{80, 80, 88, u8(165.0 * box_alpha)})
-		rl.DrawRectangleLinesEx(box, 1, rl.Color{255, 255, 255, u8(70.0 * box_alpha)})
+		rl.DrawRectangleLinesEx(box, border_thick, rl.Color{255, 255, 255, u8(70.0 * box_alpha)})
 
-		pad_x: f32 = 18
-		pad_y: f32 = 16
 		text_bounds := rl.Rectangle{
 			x      = box.x + pad_x,
 			y      = box.y + pad_y,
@@ -340,7 +349,15 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 
 		if len(display_text) > 0 {
 			text_col := rl.Color{255, 255, 255, u8(255.0 * box_alpha)}
-			draw_jp_text_wrapped(g.jp_font, display_text, text_bounds, DIALOGUE_FONT_SIZE, text_col)
+			draw_jp_text_wrapped(
+				g.jp_font,
+				display_text,
+				text_bounds,
+				dlg_font_size,
+				text_col,
+				text_spacing,
+				line_spacing,
+			)
 		}
 
 		if show_repeat_greeting && d.phase_timer > 0.15 && clicked && rl.CheckCollisionPointRec(mouse, box) {
@@ -350,43 +367,49 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 	}
 
 	// 2. Choice buttons or "we have arrived" button stacked immediately to the right of "look forwards"
-	choice_x := switch_btn.x + switch_btn.width + CHOICE_GAP_FROM_SWITCH
-	max_choice_w := max(f32(120), box.x - choice_x - 16)
+	choice_gap := CHOICE_GAP_FROM_SWITCH * s
+	choice_btn_h := CHOICE_BTN_HEIGHT * s
+	choice_btn_gap := CHOICE_BTN_GAP * s
+	choice_min_w := CHOICE_MIN_WIDTH * s
+	choice_pad_x := f32(36.0) * s
+
+	choice_x := switch_btn.x + switch_btn.width + choice_gap
+	max_choice_w := max(f32(120.0) * s, box.x - choice_x - f32(16.0) * s)
 	stack_bottom := switch_btn.y + switch_btn.height
 
 	if d.end_phase == .Normal && passage != nil && len(passage.choices) > 0 {
 		count := len(passage.choices)
-		btn_w := CHOICE_MIN_WIDTH
+		btn_w := choice_min_w
 		for ch in passage.choices {
 			c_label := strings.clone_to_cstring(ch.label, context.temp_allocator)
-			sz := measure_jp_text(g.jp_font, c_label, CHOICE_FONT_SIZE)
-			btn_w = max(btn_w, sz.x + 36)
+			sz := measure_jp_text(g.jp_font, c_label, choice_font_size, text_spacing)
+			btn_w = max(btn_w, sz.x + choice_pad_x)
 		}
 		btn_w = min(btn_w, max_choice_w)
 
-		total_h := f32(count) * CHOICE_BTN_HEIGHT + f32(max(0, count - 1)) * CHOICE_BTN_GAP
+		total_h := f32(count) * choice_btn_h + f32(max(0, count - 1)) * choice_btn_gap
 		stack_top := stack_bottom - total_h
 
 		for ch, i in passage.choices {
 			rect := rl.Rectangle{
 				x      = choice_x,
-				y      = stack_top + f32(i) * (CHOICE_BTN_HEIGHT + CHOICE_BTN_GAP),
+				y      = stack_top + f32(i) * (choice_btn_h + choice_btn_gap),
 				width  = btn_w,
-				height = CHOICE_BTN_HEIGHT,
+				height = choice_btn_h,
 			}
 
 			hovered := rl.CheckCollisionPointRec(mouse, rect)
 			fill := hovered ? rl.Color{130, 130, 140, 200} : rl.Color{90, 90, 100, 165}
 			rl.DrawRectangleRec(rect, fill)
-			rl.DrawRectangleLinesEx(rect, 1, rl.Color{255, 255, 255, 70})
+			rl.DrawRectangleLinesEx(rect, border_thick, rl.Color{255, 255, 255, 70})
 
 			c_label := strings.clone_to_cstring(ch.label, context.temp_allocator)
-			text_size := measure_jp_text(g.jp_font, c_label, CHOICE_FONT_SIZE)
+			text_size := measure_jp_text(g.jp_font, c_label, choice_font_size, text_spacing)
 			text_pos := rl.Vector2{
 				rect.x + (rect.width - text_size.x) * 0.5,
 				rect.y + (rect.height - text_size.y) * 0.5,
 			}
-			draw_jp_text(g.jp_font, c_label, text_pos, CHOICE_FONT_SIZE, rl.WHITE)
+			draw_jp_text(g.jp_font, c_label, text_pos, choice_font_size, rl.WHITE, text_spacing)
 
 			if hovered && clicked {
 				next_idx := find_passage_index(d, ch.target_pid)
@@ -401,14 +424,14 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 		// Show fading "we have arrived" button once the leaf dialogue box has faded away
 		btn_alpha := clamp(d.arrive_btn_alpha, f32(0.0), f32(1.0))
 		if btn_alpha > 0.001 {
-			sz := measure_jp_text(g.jp_font, ARRIVAL_BTN_TEXT, CHOICE_FONT_SIZE)
-			btn_w := min(max(CHOICE_MIN_WIDTH, sz.x + 36), max_choice_w)
+			sz := measure_jp_text(g.jp_font, ARRIVAL_BTN_TEXT, choice_font_size, text_spacing)
+			btn_w := min(max(choice_min_w, sz.x + choice_pad_x), max_choice_w)
 
 			rect := rl.Rectangle{
 				x      = choice_x,
-				y      = stack_bottom - CHOICE_BTN_HEIGHT,
+				y      = stack_bottom - choice_btn_h,
 				width  = btn_w,
-				height = CHOICE_BTN_HEIGHT,
+				height = choice_btn_h,
 			}
 
 			interactive := d.end_phase == .Waiting_Arrival && btn_alpha > 0.25
@@ -416,7 +439,7 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 			fill := hovered ? rl.Color{130, 130, 140, u8(200.0 * btn_alpha)} : rl.Color{90, 90, 100, u8(165.0 * btn_alpha)}
 
 			rl.DrawRectangleRec(rect, fill)
-			rl.DrawRectangleLinesEx(rect, 1, rl.Color{255, 255, 255, u8(70.0 * btn_alpha)})
+			rl.DrawRectangleLinesEx(rect, border_thick, rl.Color{255, 255, 255, u8(70.0 * btn_alpha)})
 
 			text_pos := rl.Vector2{
 				rect.x + (rect.width - sz.x) * 0.5,
@@ -426,8 +449,9 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 				g.jp_font,
 				ARRIVAL_BTN_TEXT,
 				text_pos,
-				CHOICE_FONT_SIZE,
+				choice_font_size,
 				rl.Color{255, 255, 255, u8(255.0 * btn_alpha)},
+				text_spacing,
 			)
 
 			if interactive && hovered && clicked {
