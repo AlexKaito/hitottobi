@@ -35,7 +35,7 @@ ROAD_PROMPT_FADE          :: f32(1.0)  // Fade-in / fade-out duration in seconds
 
 // Character dialogue box & choice button layout (adjustable)
 DEFAULT_STORY_PATH        :: "assets_raw/story.json"
-DIALOGUE_BOX_WIDTH_RATIO  :: f32(0.50) // 40% of background width
+DIALOGUE_BOX_WIDTH_RATIO  :: f32(0.50) // 50% of background width
 DIALOGUE_BOX_HEIGHT_RATIO :: f32(0.25) // 25% (a quarter) of background height
 DIALOGUE_BOX_MARGIN       :: f32(24.0)
 DIALOGUE_FONT_SIZE        :: f32(20.0)
@@ -52,6 +52,11 @@ LEAF_TEXT_HOLD            :: f32(2.5) // Seconds to show non-empty leaf dialogue
 DIALOGUE_FADE_TIME        :: f32(1.0) // Fade duration for dialogue box and arrival button
 THANK_YOU_HOLD_TIME       :: f32(2.5) // Seconds to show "thank you" before fading the character out
 PASSENGER_FADE_TIME       :: f32(1.5) // Seconds for the character sprite & box to fade away
+
+// Repeat-encounter greeting settings
+REPEAT_GREETING_TEXT      :: "あれ、さっきの人"
+REPEAT_GREETING_HOLD      :: f32(2.5)   // Seconds to show greeting before starting dialogue (or click box to skip)
+ENCOUNTER_RESET_TIME      :: f32(120.0) // Seconds before a character's encounter counter resets
 
 PORTRAIT_W                :: 512
 PORTRAIT_H                :: 512
@@ -138,6 +143,8 @@ Game_State :: struct {
 	has_passenger:      bool,
 	passenger_alpha:    f32,
 	last_character_idx: int,
+	encounter_counts:   [len(CHARACTER_DEFS)]int,
+	encounter_timers:   [len(CHARACTER_DEFS)]f32,
 	dialogue:           Dialogue_State,
 
 	// Japanese-capable UI / dialogue font
@@ -160,9 +167,9 @@ init_game_state :: proc() -> Game_State {
 	load_game_assets(&g)
 
 	ui_glyphs := fmt.tprintf(
-		"%s %s %s %s %s %s %s シーン切替 道路 車内 リリ コウ",
+		"%s %s %s %s %s %s %s %s シーン切替 道路 車内 リリ コウ",
 		BTN_TEXT_ROAD, BTN_TEXT_CAR, PROMPT_BTN_YES, PROMPT_BTN_NO,
-		ARRIVAL_BTN_TEXT, ARRIVAL_THANK_YOU_TEXT, ROAD_PROMPT_TEXT,
+		ARRIVAL_BTN_TEXT, ARRIVAL_THANK_YOU_TEXT, ROAD_PROMPT_TEXT, REPEAT_GREETING_TEXT,
 	)
 	g.jp_font = load_jp_font(28, ui_glyphs)
 
@@ -233,14 +240,43 @@ pickup_random_character :: proc(g: ^Game_State) {
 	g.has_passenger = g.passenger.anim.tex.id != 0
 	if g.has_passenger {
 		g.passenger_alpha = 1.0
-		if !load_dialogue_story(&g.dialogue, def.story_path, def.fallback_story_path) {
+		g.encounter_counts[idx] += 1
+		g.encounter_timers[idx] = 0.0
+		count := g.encounter_counts[idx]
+
+		story_ok := load_dialogue_story(&g.dialogue, def.story_path, def.fallback_story_path)
+		if count > 1 {
+			start_repeat_greeting(&g.dialogue)
+		} else if !story_ok {
 			// Character has no story file yet: show "we have arrived" directly
 			g.dialogue.end_phase = .Waiting_Arrival
 			g.dialogue.box_alpha = 0.0
 			g.dialogue.arrive_btn_alpha = 1.0
 		}
+		fmt.printf("[pickup] Loaded passenger: %s (encounters: %d)\n", def.name, count)
 	}
-	fmt.printf("[pickup] Loaded passenger: %s\n", def.name)
+}
+
+update_encounter_timers :: proc(g: ^Game_State, dt: f32) {
+	for i in 0 ..< len(CHARACTER_DEFS) {
+		if g.encounter_counts[i] == 0 {
+			continue
+		}
+		if g.has_passenger && g.last_character_idx == i {
+			g.encounter_timers[i] = 0.0
+			continue
+		}
+		g.encounter_timers[i] += dt
+		if g.encounter_timers[i] >= ENCOUNTER_RESET_TIME {
+			g.encounter_counts[i] = 0
+			g.encounter_timers[i] = 0.0
+			fmt.printf(
+				"[encounter] Reset counter for %s (%.0fs elapsed)\n",
+				CHARACTER_DEFS[i].name,
+				ENCOUNTER_RESET_TIME,
+			)
+		}
+	}
 }
 
 unload_game_assets :: proc(g: ^Game_State) {

@@ -42,6 +42,7 @@ Dialogue_Passage :: struct {
 
 Dialogue_End_Phase :: enum {
 	Normal,             // Regular dialogue with choices
+	Repeat_Greeting,    // Encountered >1 time within reset window; shows "あれ、さっきの人" first
 	Leaf_Hold,          // Reached leaf node with text; showing final text briefly
 	Leaf_Fade_Out,      // Fading out the dialogue text box
 	Waiting_Arrival,    // Text box hidden; "we have arrived" button visible
@@ -112,6 +113,24 @@ enter_current_passage :: proc(d: ^Dialogue_State) {
 	} else {
 		d.end_phase = .Normal
 		d.box_alpha = 1.0
+	}
+}
+
+start_repeat_greeting :: proc(d: ^Dialogue_State) {
+	d.end_phase = .Repeat_Greeting
+	d.phase_timer = 0.0
+	d.box_alpha = 1.0
+	d.arrive_btn_alpha = 0.0
+}
+
+@(private="file")
+finish_repeat_greeting :: proc(d: ^Dialogue_State) {
+	if d.loaded {
+		enter_current_passage(d)
+	} else {
+		// Character has no story JSON yet: fade out greeting and show "着きました"
+		d.end_phase = .Leaf_Fade_Out
+		d.phase_timer = 0.0
 	}
 }
 
@@ -212,6 +231,15 @@ update_dialogue :: proc(g: ^Game_State, dt: f32) {
 		d.arrive_btn_alpha = 0.0
 		g.passenger_alpha = 1.0
 
+	case .Repeat_Greeting:
+		d.box_alpha = 1.0
+		d.arrive_btn_alpha = 0.0
+		g.passenger_alpha = 1.0
+		d.phase_timer += dt
+		if d.phase_timer >= REPEAT_GREETING_HOLD {
+			finish_repeat_greeting(d)
+		}
+
 	case .Leaf_Hold:
 		d.box_alpha = 1.0
 		d.phase_timer += dt
@@ -279,12 +307,16 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 		passage = &d.passages[d.current_idx]
 	}
 
+	show_repeat_greeting := d.end_phase == .Repeat_Greeting
 	show_thank_you := d.end_phase == .Thank_You_Fade_In ||
 	                  d.end_phase == .Thank_You_Hold ||
 	                  d.end_phase == .Passenger_Fade_Out
 
+	mouse := rl.GetMousePosition()
+	clicked := rl.IsMouseButtonPressed(.LEFT)
+
 	box_alpha := clamp(d.box_alpha, f32(0.0), f32(1.0))
-	if box_alpha > 0.001 && (show_thank_you || passage != nil) {
+	if box_alpha > 0.001 && (show_repeat_greeting || show_thank_you || passage != nil) {
 		rl.DrawRectangleRec(box, rl.Color{80, 80, 88, u8(165.0 * box_alpha)})
 		rl.DrawRectangleLinesEx(box, 1, rl.Color{255, 255, 255, u8(70.0 * box_alpha)})
 
@@ -297,10 +329,23 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 			height = box.height - pad_y * 2,
 		}
 
-		display_text := show_thank_you ? ARRIVAL_THANK_YOU_TEXT : passage.text
+		display_text: string
+		if show_repeat_greeting {
+			display_text = REPEAT_GREETING_TEXT
+		} else if show_thank_you {
+			display_text = ARRIVAL_THANK_YOU_TEXT
+		} else if passage != nil {
+			display_text = passage.text
+		}
+
 		if len(display_text) > 0 {
 			text_col := rl.Color{255, 255, 255, u8(255.0 * box_alpha)}
 			draw_jp_text_wrapped(g.jp_font, display_text, text_bounds, DIALOGUE_FONT_SIZE, text_col)
+		}
+
+		if show_repeat_greeting && d.phase_timer > 0.15 && clicked && rl.CheckCollisionPointRec(mouse, box) {
+			finish_repeat_greeting(d)
+			clicked = false
 		}
 	}
 
@@ -308,9 +353,6 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 	choice_x := switch_btn.x + switch_btn.width + CHOICE_GAP_FROM_SWITCH
 	max_choice_w := max(f32(120), box.x - choice_x - 16)
 	stack_bottom := switch_btn.y + switch_btn.height
-
-	mouse := rl.GetMousePosition()
-	clicked := rl.IsMouseButtonPressed(.LEFT)
 
 	if d.end_phase == .Normal && passage != nil && len(passage.choices) > 0 {
 		count := len(passage.choices)
