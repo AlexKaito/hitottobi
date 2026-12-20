@@ -19,23 +19,23 @@ ROAD_ANIM_FPS             :: f32(10.0)
 CAR_ANIM_FPS              :: f32(10.0)
 LILI_ANIM_FPS             :: f32(10.0)
 KOU_ANIM_FPS              :: f32(10.0)
-DEFAULT_ANIM_SPEED        :: f32(1.0) // Global speed multiplier (0.5 = half speed, 2.0 = double speed)
+DEFAULT_ANIM_SPEED        :: f32(0.5) // Global speed multiplier (0.5 = half speed, 2.0 = double speed)
 
 // Per-scene switch button labels (bottom-left)
-BTN_TEXT_ROAD             :: "look to right"
-BTN_TEXT_CAR              :: "look forwards"
+BTN_TEXT_ROAD             :: "右をみる"
+BTN_TEXT_CAR              :: "前をみる"
 
 // Road hitchhiker prompt box settings (bottom-right)
-ROAD_PROMPT_TEXT          :: "There is someone with their thumb up...do you want to pick them up?"
-PROMPT_BTN_YES            :: "Yes"
-PROMPT_BTN_NO             :: "No"
-ROAD_PROMPT_INTERVAL      :: f32(5.0) // Wait time before fading in
+ROAD_PROMPT_TEXT          :: "親指をあげている人がいる 乗せますか？"
+PROMPT_BTN_YES            :: "はい"
+PROMPT_BTN_NO             :: "いいえ"
+ROAD_PROMPT_INTERVAL      :: f32(5.0)  // Wait time before fading in
 ROAD_PROMPT_DURATION      :: f32(20.0) // Time fully visible before auto-fading out
 ROAD_PROMPT_FADE          :: f32(1.0)  // Fade-in / fade-out duration in seconds
 
 // Character dialogue box & choice button layout (adjustable)
 DEFAULT_STORY_PATH        :: "assets_raw/story.json"
-DIALOGUE_BOX_WIDTH_RATIO  :: f32(0.40) // 40% of background width
+DIALOGUE_BOX_WIDTH_RATIO  :: f32(0.50) // 40% of background width
 DIALOGUE_BOX_HEIGHT_RATIO :: f32(0.25) // 25% (a quarter) of background height
 DIALOGUE_BOX_MARGIN       :: f32(24.0)
 DIALOGUE_FONT_SIZE        :: f32(20.0)
@@ -44,7 +44,14 @@ CHOICE_BTN_GAP            :: f32(10.0)
 CHOICE_GAP_FROM_SWITCH    :: f32(14.0)
 CHOICE_MIN_WIDTH          :: f32(160.0)
 CHOICE_FONT_SIZE          :: f32(20.0)
-DIALOGUE_END_BTN_TEXT     :: "Drop off"
+
+// Leaf-node arrival & drop-off sequence settings (adjustable)
+ARRIVAL_BTN_TEXT          :: "着きました"
+ARRIVAL_THANK_YOU_TEXT    :: "ありがとう"
+LEAF_TEXT_HOLD            :: f32(2.5) // Seconds to show non-empty leaf dialogue before fading out
+DIALOGUE_FADE_TIME        :: f32(1.0) // Fade duration for dialogue box and arrival button
+THANK_YOU_HOLD_TIME       :: f32(2.5) // Seconds to show "thank you" before fading the character out
+PASSENGER_FADE_TIME       :: f32(1.5) // Seconds for the character sprite & box to fade away
 
 PORTRAIT_W                :: 512
 PORTRAIT_H                :: 512
@@ -63,33 +70,36 @@ Prompt_Phase :: enum {
 }
 
 Character_Def :: struct {
-	name:       string,
-	raw_path:   cstring,
-	png_path:   cstring,
-	story_path: cstring,
-	frame_w:    i32,
-	frame_h:    i32,
-	fps:        f32,
+	name:                string,
+	raw_path:            cstring,
+	png_path:            cstring,
+	story_path:          cstring,
+	fallback_story_path: cstring,
+	frame_w:             i32,
+	frame_h:             i32,
+	fps:                 f32,
 }
 
 CHARACTER_DEFS := [?]Character_Def{
 	{
-		name       = "リリ",
-		raw_path   = "build/lili.raw",
-		png_path   = "assets_raw/sprites/lili.png",
-		story_path = "assets_raw/story_lili.json",
-		frame_w    = FRAME_W,
-		frame_h    = FRAME_H,
-		fps        = LILI_ANIM_FPS,
+		name                = "リリ",
+		raw_path            = "build/lili.raw",
+		png_path            = "assets_raw/sprites/lili.png",
+		story_path          = "assets_raw/lili.json",
+		fallback_story_path = DEFAULT_STORY_PATH, // Still works with story.json until you rename it to lili.json
+		frame_w             = FRAME_W,
+		frame_h             = FRAME_H,
+		fps                 = LILI_ANIM_FPS,
 	},
 	{
-		name       = "コウ",
-		raw_path   = "build/kou.raw",
-		png_path   = "assets_raw/sprites/kou.png",
-		story_path = "assets_raw/story_kou.json",
-		frame_w    = FRAME_W,
-		frame_h    = FRAME_H,
-		fps        = KOU_ANIM_FPS,
+		name                = "コウ",
+		raw_path            = "build/kou.raw",
+		png_path            = "assets_raw/sprites/kou.png",
+		story_path          = "assets_raw/kou.json",
+		fallback_story_path = nil,
+		frame_w             = FRAME_W,
+		frame_h             = FRAME_H,
+		fps                 = KOU_ANIM_FPS,
 	},
 }
 
@@ -106,36 +116,39 @@ CD_Asset_Bridge :: struct {
 }
 
 Game_State :: struct {
-	scene:             Scene,
-	current_passage:   u32,
-	unlocked_flags:    bit_set[0..<64; u64],
-	total_rides:       u32,
-	idle_timer:        f32,
-	anim_speed:        f32,
+	scene:              Scene,
+	current_passage:    u32,
+	unlocked_flags:     bit_set[0..<64; u64],
+	total_rides:        u32,
+	idle_timer:         f32,
+	anim_speed:         f32,
 
 	// Road prompt fade state
-	road_prompt_phase: Prompt_Phase,
-	road_prompt_timer: f32,
-	road_prompt_alpha: f32,
+	road_prompt_phase:  Prompt_Phase,
+	road_prompt_timer:  f32,
+	road_prompt_alpha:  f32,
 
-	portrait_tex:      rl.Texture2D,
-	bridge:            CD_Asset_Bridge,
+	portrait_tex:       rl.Texture2D,
+	bridge:             CD_Asset_Bridge,
 
 	// Scene backgrounds & currently picked-up passenger (unloaded at startup)
-	bg_road:           Sprite_Anim,
-	bg_car:            Sprite_Anim,
-	passenger:         Character_Sprite,
-	has_passenger:     bool,
-	dialogue:          Dialogue_State,
+	bg_road:            Sprite_Anim,
+	bg_car:             Sprite_Anim,
+	passenger:          Character_Sprite,
+	has_passenger:      bool,
+	passenger_alpha:    f32,
+	last_character_idx: int,
+	dialogue:           Dialogue_State,
 
 	// Japanese-capable UI / dialogue font
-	jp_font:           JP_Font,
+	jp_font:            JP_Font,
 }
 
 init_game_state :: proc() -> Game_State {
 	g := Game_State{
-		scene      = .Driving_Forward,
-		anim_speed = DEFAULT_ANIM_SPEED,
+		scene              = .Driving_Forward,
+		anim_speed         = DEFAULT_ANIM_SPEED,
+		last_character_idx = -1,
 	}
 
 	g.bridge.portrait_rgba = make([]u8, PORTRAIT_W * PORTRAIT_H * 4)
@@ -147,9 +160,9 @@ init_game_state :: proc() -> Game_State {
 	load_game_assets(&g)
 
 	ui_glyphs := fmt.tprintf(
-		"%s %s %s %s %s %s シーン切替 道路 車内 リリ コウ",
+		"%s %s %s %s %s %s %s シーン切替 道路 車内 リリ コウ",
 		BTN_TEXT_ROAD, BTN_TEXT_CAR, PROMPT_BTN_YES, PROMPT_BTN_NO,
-		DIALOGUE_END_BTN_TEXT, ROAD_PROMPT_TEXT,
+		ARRIVAL_BTN_TEXT, ARRIVAL_THANK_YOU_TEXT, ROAD_PROMPT_TEXT,
 	)
 	g.jp_font = load_jp_font(28, ui_glyphs)
 
@@ -182,10 +195,11 @@ drop_off_passenger :: proc(g: ^Game_State) {
 		unload_sprite_anim(&g.passenger.anim)
 		g.has_passenger = false
 	}
+	g.passenger_alpha = 0.0
 	unload_dialogue(&g.dialogue)
 }
 
-// Unloads any previous passenger and loads Lili or Kou with a 50/50 chance
+// Picks a random character while guaranteeing the same character never appears twice in a row
 pickup_random_character :: proc(g: ^Game_State) {
 	if len(CHARACTER_DEFS) == 0 {
 		return
@@ -193,7 +207,16 @@ pickup_random_character :: proc(g: ^Game_State) {
 
 	drop_off_passenger(g)
 
-	idx := int(rl.GetRandomValue(0, c.int(len(CHARACTER_DEFS) - 1)))
+	idx := 0
+	if len(CHARACTER_DEFS) > 1 {
+		if g.last_character_idx >= 0 && g.last_character_idx < len(CHARACTER_DEFS) {
+			r := int(rl.GetRandomValue(0, c.int(len(CHARACTER_DEFS) - 2)))
+			idx = r >= g.last_character_idx ? r + 1 : r
+		} else {
+			idx = int(rl.GetRandomValue(0, c.int(len(CHARACTER_DEFS) - 1)))
+		}
+	}
+	g.last_character_idx = idx
 	def := CHARACTER_DEFS[idx]
 
 	g.passenger = Character_Sprite{
@@ -209,7 +232,13 @@ pickup_random_character :: proc(g: ^Game_State) {
 	}
 	g.has_passenger = g.passenger.anim.tex.id != 0
 	if g.has_passenger {
-		load_dialogue_story(&g.dialogue, def.story_path, DEFAULT_STORY_PATH)
+		g.passenger_alpha = 1.0
+		if !load_dialogue_story(&g.dialogue, def.story_path, def.fallback_story_path) {
+			// Character has no story file yet: show "we have arrived" directly
+			g.dialogue.end_phase = .Waiting_Arrival
+			g.dialogue.box_alpha = 0.0
+			g.dialogue.arrive_btn_alpha = 1.0
+		}
 	}
 	fmt.printf("[pickup] Loaded passenger: %s\n", def.name)
 }

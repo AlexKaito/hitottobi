@@ -24,7 +24,7 @@ add_unique_rune :: proc(list: ^[dynamic]rune, seen: ^map[rune]struct{}, r: rune)
 
 @(private="file")
 add_runes_from_file :: proc(list: ^[dynamic]rune, seen: ^map[rune]struct{}, path: cstring) {
-	if !rl.FileExists(path) {
+	if path == nil || len(path) == 0 || !rl.FileExists(path) {
 		return
 	}
 	byte_size: c.int
@@ -80,9 +80,12 @@ load_jp_font :: proc(font_size: i32, extra_text: string = "") -> JP_Font {
 		add_unique_rune(&codepoints, &seen, r)
 	}
 	add_runes_from_file(&codepoints, &seen, "assets_raw/jp_chars.txt")
-	add_runes_from_file(&codepoints, &seen, "assets_raw/story.json")
-	add_runes_from_file(&codepoints, &seen, "assets_raw/story_lili.json")
-	add_runes_from_file(&codepoints, &seen, "assets_raw/story_kou.json")
+
+	// Automatically scan every character's JSON story file for Kanji & symbols
+	for def in CHARACTER_DEFS {
+		add_runes_from_file(&codepoints, &seen, def.story_path)
+		add_runes_from_file(&codepoints, &seen, def.fallback_story_path)
+	}
 
 	font := rl.LoadFontEx(
 		chosen,

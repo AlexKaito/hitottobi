@@ -40,11 +40,26 @@ Dialogue_Passage :: struct {
 	choices: [dynamic]Dialogue_Choice,
 }
 
+Dialogue_End_Phase :: enum {
+	Normal,             // Regular dialogue with choices
+	Leaf_Hold,          // Reached leaf node with text; showing final text briefly
+	Leaf_Fade_Out,      // Fading out the dialogue text box
+	Waiting_Arrival,    // Text box hidden; "we have arrived" button visible
+	Thank_You_Fade_In,  // Clicked "we have arrived"; character box fading in with "thank you"
+	Thank_You_Hold,     // "thank you" box fully visible
+	Passenger_Fade_Out, // "thank you" box and character sprite fade out -> empty car
+}
+
 Dialogue_State :: struct {
-	loaded:      bool,
-	start_pid:   string,
-	current_idx: int,
-	passages:    [dynamic]Dialogue_Passage,
+	loaded:           bool,
+	start_pid:        string,
+	current_idx:      int,
+	passages:         [dynamic]Dialogue_Passage,
+
+	end_phase:        Dialogue_End_Phase,
+	phase_timer:      f32,
+	box_alpha:        f32,
+	arrive_btn_alpha: f32,
 }
 
 // Removes Twine [[...]] link tags from passage body text and trims leftover blank lines.
@@ -76,8 +91,33 @@ find_passage_index :: proc(d: ^Dialogue_State, pid: string) -> int {
 	return -1
 }
 
+@(private="file")
+enter_current_passage :: proc(d: ^Dialogue_State) {
+	if !d.loaded || d.current_idx < 0 || d.current_idx >= len(d.passages) {
+		return
+	}
+
+	passage := &d.passages[d.current_idx]
+	d.phase_timer = 0.0
+	d.arrive_btn_alpha = 0.0
+
+	if len(passage.choices) == 0 {
+		// Reached a leaf node: show final text briefly if present, then fade the box out
+		d.box_alpha = 1.0
+		if len(passage.text) > 0 && LEAF_TEXT_HOLD > 0.0 {
+			d.end_phase = .Leaf_Hold
+		} else {
+			d.end_phase = .Leaf_Fade_Out
+		}
+	} else {
+		d.end_phase = .Normal
+		d.box_alpha = 1.0
+	}
+}
+
 unload_dialogue :: proc(d: ^Dialogue_State) {
 	if !d.loaded && len(d.passages) == 0 {
+		d^ = {}
 		return
 	}
 	delete(d.start_pid)
@@ -107,7 +147,7 @@ load_dialogue_story :: proc(d: ^Dialogue_State, primary_path, fallback_path: cst
 	}
 
 	if path == nil {
-		fmt.eprintf("[dialogue] No story JSON found (%s / %s)\n", primary_path, fallback_path)
+		fmt.eprintf("[dialogue] No story JSON found at %s (skipping dialogue)\n", primary_path)
 		return false
 	}
 
@@ -151,20 +191,78 @@ load_dialogue_story :: proc(d: ^Dialogue_State, primary_path, fallback_path: cst
 		d.current_idx = 0
 	}
 	d.loaded = len(d.passages) > 0
+	enter_current_passage(d)
 
 	fmt.printf("[dialogue] Loaded %s (%d passages, start pid=%s)\n", path, len(d.passages), d.start_pid)
 	return d.loaded
 }
 
-draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) {
-	if !g.has_passenger || !g.dialogue.loaded {
-		return
-	}
-	if g.dialogue.current_idx < 0 || g.dialogue.current_idx >= len(g.dialogue.passages) {
+update_dialogue :: proc(g: ^Game_State, dt: f32) {
+	if !g.has_passenger {
 		return
 	}
 
-	passage := &g.dialogue.passages[g.dialogue.current_idx]
+	d := &g.dialogue
+	fade_step := DIALOGUE_FADE_TIME > 0.0 ? dt / DIALOGUE_FADE_TIME : f32(1.0)
+	passenger_step := PASSENGER_FADE_TIME > 0.0 ? dt / PASSENGER_FADE_TIME : f32(1.0)
+
+	switch d.end_phase {
+	case .Normal:
+		d.box_alpha = 1.0
+		d.arrive_btn_alpha = 0.0
+		g.passenger_alpha = 1.0
+
+	case .Leaf_Hold:
+		d.box_alpha = 1.0
+		d.phase_timer += dt
+		if d.phase_timer >= LEAF_TEXT_HOLD {
+			d.end_phase = .Leaf_Fade_Out
+			d.phase_timer = 0.0
+		}
+
+	case .Leaf_Fade_Out:
+		d.box_alpha = max(f32(0.0), d.box_alpha - fade_step)
+		if d.box_alpha <= 0.0 {
+			d.end_phase = .Waiting_Arrival
+			d.phase_timer = 0.0
+		}
+
+	case .Waiting_Arrival:
+		d.box_alpha = 0.0
+		d.arrive_btn_alpha = min(f32(1.0), d.arrive_btn_alpha + fade_step)
+
+	case .Thank_You_Fade_In:
+		d.arrive_btn_alpha = max(f32(0.0), d.arrive_btn_alpha - fade_step)
+		d.box_alpha = min(f32(1.0), d.box_alpha + fade_step)
+		if d.box_alpha >= 1.0 {
+			d.end_phase = .Thank_You_Hold
+			d.phase_timer = 0.0
+		}
+
+	case .Thank_You_Hold:
+		d.arrive_btn_alpha = 0.0
+		d.box_alpha = 1.0
+		d.phase_timer += dt
+		if d.phase_timer >= THANK_YOU_HOLD_TIME {
+			d.end_phase = .Passenger_Fade_Out
+			d.phase_timer = 0.0
+		}
+
+	case .Passenger_Fade_Out:
+		d.box_alpha = max(f32(0.0), d.box_alpha - passenger_step)
+		g.passenger_alpha = max(f32(0.0), g.passenger_alpha - passenger_step)
+		if g.passenger_alpha <= 0.0 {
+			drop_off_passenger(g)
+		}
+	}
+}
+
+draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) {
+	if !g.has_passenger {
+		return
+	}
+
+	d := &g.dialogue
 
 	// 1. Character dialogue box at bottom-right (adjustable via DIALOGUE_BOX_* constants)
 	box_w := sw * DIALOGUE_BOX_WIDTH_RATIO
@@ -176,51 +274,57 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 		height = box_h,
 	}
 
-	rl.DrawRectangleRec(box, rl.Color{80, 80, 88, 165})
-	rl.DrawRectangleLinesEx(box, 1, rl.Color{255, 255, 255, 70})
-
-	pad_x: f32 = 18
-	pad_y: f32 = 16
-	text_bounds := rl.Rectangle{
-		x      = box.x + pad_x,
-		y      = box.y + pad_y,
-		width  = box.width - pad_x * 2,
-		height = box.height - pad_y * 2,
+	passage: ^Dialogue_Passage = nil
+	if d.loaded && d.current_idx >= 0 && d.current_idx < len(d.passages) {
+		passage = &d.passages[d.current_idx]
 	}
 
-	if len(passage.text) > 0 {
-		draw_jp_text_wrapped(g.jp_font, passage.text, text_bounds, DIALOGUE_FONT_SIZE, rl.WHITE)
+	show_thank_you := d.end_phase == .Thank_You_Fade_In ||
+	                  d.end_phase == .Thank_You_Hold ||
+	                  d.end_phase == .Passenger_Fade_Out
+
+	box_alpha := clamp(d.box_alpha, f32(0.0), f32(1.0))
+	if box_alpha > 0.001 && (show_thank_you || passage != nil) {
+		rl.DrawRectangleRec(box, rl.Color{80, 80, 88, u8(165.0 * box_alpha)})
+		rl.DrawRectangleLinesEx(box, 1, rl.Color{255, 255, 255, u8(70.0 * box_alpha)})
+
+		pad_x: f32 = 18
+		pad_y: f32 = 16
+		text_bounds := rl.Rectangle{
+			x      = box.x + pad_x,
+			y      = box.y + pad_y,
+			width  = box.width - pad_x * 2,
+			height = box.height - pad_y * 2,
+		}
+
+		display_text := show_thank_you ? ARRIVAL_THANK_YOU_TEXT : passage.text
+		if len(display_text) > 0 {
+			text_col := rl.Color{255, 255, 255, u8(255.0 * box_alpha)}
+			draw_jp_text_wrapped(g.jp_font, display_text, text_bounds, DIALOGUE_FONT_SIZE, text_col)
+		}
 	}
 
-	// 2. Dialogue choice buttons stacked vertically immediately to the right of "look forwards"
+	// 2. Choice buttons or "we have arrived" button stacked immediately to the right of "look forwards"
 	choice_x := switch_btn.x + switch_btn.width + CHOICE_GAP_FROM_SWITCH
 	max_choice_w := max(f32(120), box.x - choice_x - 16)
+	stack_bottom := switch_btn.y + switch_btn.height
 
-	has_links := len(passage.choices) > 0
-	count := has_links ? len(passage.choices) : 1
+	mouse := rl.GetMousePosition()
+	clicked := rl.IsMouseButtonPressed(.LEFT)
 
-	// Size all stacked buttons uniformly to fit the widest choice label
-	btn_w := CHOICE_MIN_WIDTH
-	if has_links {
+	if d.end_phase == .Normal && passage != nil && len(passage.choices) > 0 {
+		count := len(passage.choices)
+		btn_w := CHOICE_MIN_WIDTH
 		for ch in passage.choices {
 			c_label := strings.clone_to_cstring(ch.label, context.temp_allocator)
 			sz := measure_jp_text(g.jp_font, c_label, CHOICE_FONT_SIZE)
 			btn_w = max(btn_w, sz.x + 36)
 		}
-	} else {
-		sz := measure_jp_text(g.jp_font, DIALOGUE_END_BTN_TEXT, CHOICE_FONT_SIZE)
-		btn_w = max(btn_w, sz.x + 36)
-	}
-	btn_w = min(btn_w, max_choice_w)
+		btn_w = min(btn_w, max_choice_w)
 
-	total_h := f32(count) * CHOICE_BTN_HEIGHT + f32(max(0, count - 1)) * CHOICE_BTN_GAP
-	stack_bottom := switch_btn.y + switch_btn.height
-	stack_top := stack_bottom - total_h
+		total_h := f32(count) * CHOICE_BTN_HEIGHT + f32(max(0, count - 1)) * CHOICE_BTN_GAP
+		stack_top := stack_bottom - total_h
 
-	mouse := rl.GetMousePosition()
-	clicked := rl.IsMouseButtonPressed(.LEFT)
-
-	if has_links {
 		for ch, i in passage.choices {
 			rect := rl.Rectangle{
 				x      = choice_x,
@@ -243,37 +347,51 @@ draw_dialogue_ui :: proc(g: ^Game_State, sw, sh: f32, switch_btn: rl.Rectangle) 
 			draw_jp_text(g.jp_font, c_label, text_pos, CHOICE_FONT_SIZE, rl.WHITE)
 
 			if hovered && clicked {
-				next_idx := find_passage_index(&g.dialogue, ch.target_pid)
+				next_idx := find_passage_index(d, ch.target_pid)
 				if next_idx >= 0 {
-					g.dialogue.current_idx = next_idx
+					d.current_idx = next_idx
+					enter_current_passage(d)
 				}
 				break
 			}
 		}
 	} else {
-		// End-of-branch fallback button so there is always a choice next to "look forwards"
-		rect := rl.Rectangle{
-			x      = choice_x,
-			y      = stack_top,
-			width  = btn_w,
-			height = CHOICE_BTN_HEIGHT,
-		}
+		// Show fading "we have arrived" button once the leaf dialogue box has faded away
+		btn_alpha := clamp(d.arrive_btn_alpha, f32(0.0), f32(1.0))
+		if btn_alpha > 0.001 {
+			sz := measure_jp_text(g.jp_font, ARRIVAL_BTN_TEXT, CHOICE_FONT_SIZE)
+			btn_w := min(max(CHOICE_MIN_WIDTH, sz.x + 36), max_choice_w)
 
-		hovered := rl.CheckCollisionPointRec(mouse, rect)
-		fill := hovered ? rl.Color{130, 130, 140, 200} : rl.Color{90, 90, 100, 165}
-		rl.DrawRectangleRec(rect, fill)
-		rl.DrawRectangleLinesEx(rect, 1, rl.Color{255, 255, 255, 70})
+			rect := rl.Rectangle{
+				x      = choice_x,
+				y      = stack_bottom - CHOICE_BTN_HEIGHT,
+				width  = btn_w,
+				height = CHOICE_BTN_HEIGHT,
+			}
 
-		text_size := measure_jp_text(g.jp_font, DIALOGUE_END_BTN_TEXT, CHOICE_FONT_SIZE)
-		text_pos := rl.Vector2{
-			rect.x + (rect.width - text_size.x) * 0.5,
-			rect.y + (rect.height - text_size.y) * 0.5,
-		}
-		draw_jp_text(g.jp_font, DIALOGUE_END_BTN_TEXT, text_pos, CHOICE_FONT_SIZE, rl.WHITE)
+			interactive := d.end_phase == .Waiting_Arrival && btn_alpha > 0.25
+			hovered := interactive && rl.CheckCollisionPointRec(mouse, rect)
+			fill := hovered ? rl.Color{130, 130, 140, u8(200.0 * btn_alpha)} : rl.Color{90, 90, 100, u8(165.0 * btn_alpha)}
 
-		if hovered && clicked {
-			drop_off_passenger(g)
-			switch_scene(g, .Driving_Forward)
+			rl.DrawRectangleRec(rect, fill)
+			rl.DrawRectangleLinesEx(rect, 1, rl.Color{255, 255, 255, u8(70.0 * btn_alpha)})
+
+			text_pos := rl.Vector2{
+				rect.x + (rect.width - sz.x) * 0.5,
+				rect.y + (rect.height - sz.y) * 0.5,
+			}
+			draw_jp_text(
+				g.jp_font,
+				ARRIVAL_BTN_TEXT,
+				text_pos,
+				CHOICE_FONT_SIZE,
+				rl.Color{255, 255, 255, u8(255.0 * btn_alpha)},
+			)
+
+			if interactive && hovered && clicked {
+				d.end_phase = .Thank_You_Fade_In
+				d.phase_timer = 0.0
+			}
 		}
 	}
 }

@@ -59,6 +59,7 @@ main :: proc() {
 			update_road_prompt(&g, dt)
 			update_sprite_anim(&g.bg_road, anim_dt)
 		case .Side_Dialogue:
+			update_dialogue(&g, dt)
 			update_sprite_anim(&g.bg_car, anim_dt)
 			if g.has_passenger {
 				update_sprite_anim(&g.passenger.anim, anim_dt)
@@ -80,7 +81,9 @@ main :: proc() {
 		case .Side_Dialogue:
 			draw_sprite_anim(&g.bg_car, screen)
 			if g.has_passenger {
-				draw_sprite_anim(&g.passenger.anim, screen)
+				alpha := clamp(g.passenger_alpha, f32(0.0), f32(1.0))
+				tint := rl.Color{255, 255, 255, u8(255.0 * alpha)}
+				draw_sprite_anim(&g.passenger.anim, screen, tint)
 			}
 		}
 
@@ -127,6 +130,13 @@ toggle_scene :: proc(g: ^Game_State) {
 }
 
 update_road_prompt :: proc(g: ^Game_State, dt: f32) {
+	if g.has_passenger {
+		g.road_prompt_phase = .Hidden
+		g.road_prompt_timer = 0
+		g.road_prompt_alpha = 0
+		return
+	}
+
 	switch g.road_prompt_phase {
 	case .Hidden:
 		g.road_prompt_alpha = 0
@@ -178,6 +188,10 @@ draw_prompt_choice_button :: proc(
 }
 
 draw_road_prompt_box :: proc(g: ^Game_State, sw, sh: f32) {
+	if g.has_passenger {
+		return
+	}
+
 	alpha := clamp(g.road_prompt_alpha, f32(0.0), f32(1.0))
 	if alpha <= 0.001 {
 		return
