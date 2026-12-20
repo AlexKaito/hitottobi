@@ -1,0 +1,5 @@
+# name start_lba sector_count byte_size frame_w frame_h frame_count
+scene_road 1 6172 14515200 480 270 28
+scene_car 6173 6172 14515200 480 270 28
+lili 12345 6172 14515200 480 270 28
+kou 18517 6172 14515200 480 270 28

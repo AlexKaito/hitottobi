@@ -2,6 +2,7 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:mem"
 import rl "vendor:raylib"
 
 Strip_Layout :: enum {
@@ -21,9 +22,8 @@ Sprite_Anim :: struct {
 	timer:         f32,
 	loop:          bool,
 
-	// Optional uncompressed RGBA8 buffer (matches CD-R sector layout)
-	raw_bytes:     [^]u8,
-	raw_len:       i32,
+	// Uncompressed RGBA8 frame buffer in CPU RAM (uploads 1 frame at a time to stay <= 4096px on Pi 4B)
+	raw_bytes:     []u8,
 	is_raw:        bool,
 }
 
@@ -65,21 +65,79 @@ load_sprite_anim_png :: proc(
 		return anim
 	}
 
-	anim.tex = rl.LoadTexture(path)
-	if anim.tex.id == 0 {
+	img := rl.LoadImage(path)
+	if img.data == nil {
+		fmt.eprintf("[assets] failed to decode PNG: %s\n", path)
 		return anim
 	}
-	rl.SetTextureFilter(anim.tex, .POINT)
+	defer rl.UnloadImage(img)
 
-	if anim.frame_w <= 0 { anim.frame_w = anim.tex.width }
-	if anim.frame_h <= 0 { anim.frame_h = anim.tex.height }
+	rl.ImageFormat(&img, .UNCOMPRESSED_R8G8B8A8)
+
+	if anim.frame_w <= 0 { anim.frame_w = i32(img.width) }
+	if anim.frame_h <= 0 { anim.frame_h = i32(img.height) }
 
 	switch layout {
 	case .Vertical:
-		anim.frame_count = max(1, anim.tex.height / anim.frame_h)
+		anim.frame_count = max(1, i32(img.height) / anim.frame_h)
 	case .Horizontal:
-		anim.frame_count = max(1, anim.tex.width / anim.frame_w)
+		anim.frame_count = max(1, i32(img.width) / anim.frame_w)
 	}
+
+	frame_bytes := int(anim.frame_w) * int(anim.frame_h) * 4
+	total_bytes := frame_bytes * int(anim.frame_count)
+	anim.raw_bytes = make([]u8, total_bytes)
+	anim.is_raw = true
+
+	src_bytes := ([^]u8)(img.data)
+	switch layout {
+	case .Vertical:
+		if i32(img.width) == anim.frame_w {
+			mem.copy(raw_data(anim.raw_bytes), src_bytes, total_bytes)
+		} else {
+			row_bytes := int(anim.frame_w) * 4
+			src_stride := int(img.width) * 4
+			for f in 0 ..< int(anim.frame_count) {
+				dst_frame := f * frame_bytes
+				src_y0 := f * int(anim.frame_h)
+				for y in 0 ..< int(anim.frame_h) {
+					mem.copy(
+						&anim.raw_bytes[dst_frame + y * row_bytes],
+						&src_bytes[(src_y0 + y) * src_stride],
+						row_bytes,
+					)
+				}
+			}
+		}
+	case .Horizontal:
+		row_bytes := int(anim.frame_w) * 4
+		src_stride := int(img.width) * 4
+		for f in 0 ..< int(anim.frame_count) {
+			dst_frame := f * frame_bytes
+			src_x_off := f * row_bytes
+			for y in 0 ..< int(anim.frame_h) {
+				mem.copy(
+					&anim.raw_bytes[dst_frame + y * row_bytes],
+					&src_bytes[y * src_stride + src_x_off],
+					row_bytes,
+				)
+			}
+		}
+	}
+
+	frame_img := rl.GenImageColor(c.int(anim.frame_w), c.int(anim.frame_h), rl.BLANK)
+	rl.ImageFormat(&frame_img, .UNCOMPRESSED_R8G8B8A8)
+	anim.tex = rl.LoadTextureFromImage(frame_img)
+	rl.UnloadImage(frame_img)
+
+	if anim.tex.id == 0 {
+		delete(anim.raw_bytes)
+		anim.raw_bytes = nil
+		return anim
+	}
+
+	rl.SetTextureFilter(anim.tex, .POINT)
+	rl.UpdateTexture(anim.tex, raw_data(anim.raw_bytes))
 	return anim
 }
 
@@ -107,26 +165,33 @@ load_sprite_anim_raw :: proc(
 		if data != nil { rl.UnloadFileData(data) }
 		return anim
 	}
+	defer rl.UnloadFileData(data)
 
-	anim.raw_bytes = data
-	anim.raw_len = i32(byte_size)
-	anim.frame_count = anim.raw_len / frame_bytes
+	anim.raw_bytes = make([]u8, int(byte_size))
+	mem.copy(raw_data(anim.raw_bytes), data, int(byte_size))
+	anim.frame_count = i32(byte_size) / frame_bytes
 
 	img := rl.GenImageColor(c.int(frame_w), c.int(frame_h), rl.BLANK)
 	rl.ImageFormat(&img, .UNCOMPRESSED_R8G8B8A8)
 	anim.tex = rl.LoadTextureFromImage(img)
 	rl.UnloadImage(img)
 
+	if anim.tex.id == 0 {
+		delete(anim.raw_bytes)
+		anim.raw_bytes = nil
+		return anim
+	}
+
 	rl.SetTextureFilter(anim.tex, .POINT)
-	rl.UpdateTexture(anim.tex, anim.raw_bytes)
+	rl.UpdateTexture(anim.tex, raw_data(anim.raw_bytes))
 	return anim
 }
 
 reset_sprite_anim :: proc(anim: ^Sprite_Anim) {
 	anim.current_frame = 0
 	anim.timer = 0
-	if anim.is_raw && anim.tex.id != 0 && anim.raw_bytes != nil {
-		rl.UpdateTexture(anim.tex, anim.raw_bytes)
+	if anim.is_raw && anim.tex.id != 0 && len(anim.raw_bytes) > 0 {
+		rl.UpdateTexture(anim.tex, raw_data(anim.raw_bytes))
 	}
 }
 
@@ -148,10 +213,10 @@ update_sprite_anim :: proc(anim: ^Sprite_Anim, dt: f32) {
 		}
 	}
 
-	if anim.is_raw && anim.current_frame != prev_frame && anim.raw_bytes != nil {
-		frame_bytes := anim.frame_w * anim.frame_h * 4
-		offset := anim.current_frame * frame_bytes
-		if offset + frame_bytes <= anim.raw_len {
+	if anim.is_raw && anim.current_frame != prev_frame && len(anim.raw_bytes) > 0 {
+		frame_bytes := int(anim.frame_w) * int(anim.frame_h) * 4
+		offset := int(anim.current_frame) * frame_bytes
+		if offset + frame_bytes <= len(anim.raw_bytes) {
 			rl.UpdateTexture(anim.tex, &anim.raw_bytes[offset])
 		}
 	}
@@ -188,7 +253,7 @@ unload_sprite_anim :: proc(anim: ^Sprite_Anim) {
 		anim.tex.id = 0
 	}
 	if anim.raw_bytes != nil {
-		rl.UnloadFileData(anim.raw_bytes)
+		delete(anim.raw_bytes)
 		anim.raw_bytes = nil
 	}
 }

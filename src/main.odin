@@ -7,6 +7,12 @@ import rl "vendor:raylib"
 main :: proc() {
 	rl.SetConfigFlags({.VSYNC_HINT, .WINDOW_RESIZABLE})
 	rl.InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Hitottobi")
+	if !rl.IsWindowReady() {
+		fmt.eprintln("[fatal] Failed to initialize graphics window.")
+		fmt.eprintln("        On Raspberry Pi 4B, launch with:")
+		fmt.eprintln("        MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 ./hitottobi")
+		return
+	}
 	defer rl.CloseWindow()
 
 	if START_FULLSCREEN {
