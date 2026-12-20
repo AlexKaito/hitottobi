@@ -2,6 +2,8 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:strings"
+import "core:unicode/utf8"
 import rl "vendor:raylib"
 
 JP_Font :: struct {
@@ -38,8 +40,6 @@ add_runes_from_file :: proc(list: ^[dynamic]rune, seen: ^map[rune]struct{}, path
 	}
 }
 
-// Loads a Japanese-capable font, baking ASCII + Hiragana + Katakana + punctuation
-// + any Kanji present in extra_text, assets_raw/jp_chars.txt, or assets_raw/story.json.
 load_jp_font :: proc(font_size: i32, extra_text: string = "") -> JP_Font {
 	candidates := [?]cstring{
 		"assets_raw/fonts/jp.ttf",
@@ -70,23 +70,19 @@ load_jp_font :: proc(font_size: i32, extra_text: string = "") -> JP_Font {
 	seen := make(map[rune]struct{}, 1024)
 	defer delete(seen)
 
-	// ASCII
 	for r in rune(0x0020) ..= rune(0x007E) { add_unique_rune(&codepoints, &seen, r) }
-	// CJK punctuation (。、「」！？ etc.)
 	for r in rune(0x3000) ..= rune(0x303F) { add_unique_rune(&codepoints, &seen, r) }
-	// Hiragana
 	for r in rune(0x3040) ..= rune(0x309F) { add_unique_rune(&codepoints, &seen, r) }
-	// Katakana
 	for r in rune(0x30A0) ..= rune(0x30FF) { add_unique_rune(&codepoints, &seen, r) }
-	// Fullwidth ASCII & punctuation
 	for r in rune(0xFF01) ..= rune(0xFF60) { add_unique_rune(&codepoints, &seen, r) }
 
-	// Any Kanji/symbols in UI labels or dialogue files
 	for r in extra_text {
 		add_unique_rune(&codepoints, &seen, r)
 	}
 	add_runes_from_file(&codepoints, &seen, "assets_raw/jp_chars.txt")
 	add_runes_from_file(&codepoints, &seen, "assets_raw/story.json")
+	add_runes_from_file(&codepoints, &seen, "assets_raw/story_lili.json")
+	add_runes_from_file(&codepoints, &seen, "assets_raw/story_kou.json")
 
 	font := rl.LoadFontEx(
 		chosen,
@@ -129,4 +125,93 @@ measure_jp_text :: proc(
 	spacing: f32 = 1.0,
 ) -> rl.Vector2 {
 	return rl.MeasureTextEx(jf.font, text, font_size, spacing)
+}
+
+// Word-wraps English by spaces and Japanese character-by-character inside `bounds`.
+draw_jp_text_wrapped :: proc(
+	jf: JP_Font,
+	text: string,
+	bounds: rl.Rectangle,
+	font_size: f32,
+	color: rl.Color,
+	spacing: f32 = 1.0,
+	line_spacing: f32 = 6.0,
+) {
+	if len(text) == 0 || bounds.width <= 0 {
+		return
+	}
+
+	y := bounds.y
+	line_h := font_size + line_spacing
+
+	paragraphs := strings.split(text, "\n", context.temp_allocator)
+	for para in paragraphs {
+		tokens := make([dynamic]string, 0, 32, context.temp_allocator)
+		i := 0
+		for i < len(para) {
+			r, size := utf8.decode_rune_in_string(para[i:])
+			if r == ' ' || r == '\t' {
+				append(&tokens, " ")
+				i += size
+			} else if r < 0x80 {
+				start := i
+				i += size
+				for i < len(para) {
+					nr, nsize := utf8.decode_rune_in_string(para[i:])
+					if nr == ' ' || nr == '\t' || nr >= 0x80 {
+						break
+					}
+					i += nsize
+				}
+				append(&tokens, para[start:i])
+			} else {
+				append(&tokens, para[i : i+size])
+				i += size
+			}
+		}
+
+		line := strings.builder_make(context.temp_allocator)
+		for tok in tokens {
+			cur := strings.to_string(line)
+			if len(cur) == 0 && tok == " " {
+				continue
+			}
+
+			candidate := fmt.ctprintf("%s%s", cur, tok)
+			if len(cur) > 0 && measure_jp_text(jf, candidate, font_size, spacing).x > bounds.width {
+				if y + font_size <= bounds.y + bounds.height {
+					draw_jp_text(
+						jf,
+						strings.clone_to_cstring(cur, context.temp_allocator),
+						{bounds.x, y},
+						font_size,
+						color,
+						spacing,
+					)
+				}
+				y += line_h
+				strings.builder_reset(&line)
+				if tok != " " {
+					strings.write_string(&line, tok)
+				}
+			} else {
+				strings.write_string(&line, tok)
+			}
+		}
+
+		rem := strings.to_string(line)
+		if len(rem) > 0 && y + font_size <= bounds.y + bounds.height {
+			draw_jp_text(
+				jf,
+				strings.clone_to_cstring(rem, context.temp_allocator),
+				{bounds.x, y},
+				font_size,
+				color,
+				spacing,
+			)
+			y += line_h
+		} else if len(para) == 0 {
+			y += line_h
+		}
+	}
 }

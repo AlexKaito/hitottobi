@@ -1,13 +1,17 @@
 package main
 
+import "core:fmt"
 import "core:sync"
 import rl "vendor:raylib"
 
 main :: proc() {
-	// Add .FULLSCREEN_MODE when deploying to the Raspberry Pi kiosk
-	rl.SetConfigFlags({.VSYNC_HINT})
+	rl.SetConfigFlags({.VSYNC_HINT, .WINDOW_RESIZABLE})
 	rl.InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Hitottobi")
 	defer rl.CloseWindow()
+
+	if START_FULLSCREEN {
+		toggle_fullscreen()
+	}
 
 	rl.SetTargetFPS(60)
 
@@ -21,71 +25,98 @@ main :: proc() {
 		update_idle_timer(&g, dt)
 		sync_cd_bridge(&g)
 
-		// Optional keyboard shortcuts
+		// Fullscreen toggle: F, F11, or Alt+Enter
+		alt_held := rl.IsKeyDown(.LEFT_ALT) || rl.IsKeyDown(.RIGHT_ALT)
+		if rl.IsKeyPressed(.F11) || rl.IsKeyPressed(.F) || (alt_held && rl.IsKeyPressed(.ENTER)) {
+			toggle_fullscreen()
+		}
+
+		// Live animation speed controls: [ slower, ] faster, 0 reset
+		if rl.IsKeyPressed(.LEFT_BRACKET) {
+			g.anim_speed = max(f32(0.1), g.anim_speed - 0.1)
+			fmt.printf("[anim] speed: %.1fx (road %.1f fps, car %.1f fps)\n",
+				g.anim_speed, g.bg_road.fps * g.anim_speed, g.bg_car.fps * g.anim_speed)
+		}
+		if rl.IsKeyPressed(.RIGHT_BRACKET) {
+			g.anim_speed = min(f32(5.0), g.anim_speed + 0.1)
+			fmt.printf("[anim] speed: %.1fx (road %.1f fps, car %.1f fps)\n",
+				g.anim_speed, g.bg_road.fps * g.anim_speed, g.bg_car.fps * g.anim_speed)
+		}
+		if rl.IsKeyPressed(.ZERO) {
+			g.anim_speed = DEFAULT_ANIM_SPEED
+			fmt.printf("[anim] speed reset: %.1fx\n", g.anim_speed)
+		}
+
+		// Scene toggle shortcut
 		if rl.IsKeyPressed(.SPACE) {
 			toggle_scene(&g)
 		}
-		if rl.IsKeyPressed(.TAB) && len(g.characters) > 0 {
-			g.active_character = (g.active_character + 1) % len(g.characters)
-			if ch := active_character(&g); ch != nil {
-				reset_sprite_anim(&ch.anim)
-			}
-		}
 
-		// Update active scene animations
+		// Update active scene animations & timers
+		anim_dt := dt * g.anim_speed
 		switch g.scene {
 		case .Driving_Forward:
-			update_sprite_anim(&g.bg_road, dt)
+			update_road_prompt(&g, dt)
+			update_sprite_anim(&g.bg_road, anim_dt)
 		case .Side_Dialogue:
-			update_sprite_anim(&g.bg_car, dt)
-			if ch := active_character(&g); ch != nil {
-				update_sprite_anim(&ch.anim, dt)
+			update_sprite_anim(&g.bg_car, anim_dt)
+			if g.has_passenger {
+				update_sprite_anim(&g.passenger.anim, anim_dt)
 			}
 		}
 
 		// Render
+		sw := f32(rl.GetScreenWidth())
+		sh := f32(rl.GetScreenHeight())
+		screen := rl.Rectangle{0, 0, sw, sh}
+
 		rl.BeginDrawing()
 		rl.ClearBackground(rl.BLACK)
 
-		screen := rl.Rectangle{0, 0, WINDOW_WIDTH, WINDOW_HEIGHT}
 		switch g.scene {
 		case .Driving_Forward:
 			draw_sprite_anim(&g.bg_road, screen)
+			draw_road_prompt_box(&g, sw, sh)
 		case .Side_Dialogue:
 			draw_sprite_anim(&g.bg_car, screen)
-			if ch := active_character(&g); ch != nil {
-				draw_sprite_anim(&ch.anim, screen)
+			if g.has_passenger {
+				draw_sprite_anim(&g.passenger.anim, screen)
 			}
 		}
 
-		draw_switch_scene_button(&g)
+		switch_btn := draw_switch_scene_button(&g, sw, sh)
+		if g.scene == .Side_Dialogue {
+			draw_dialogue_ui(&g, sw, sh, switch_btn)
+		}
 		rl.EndDrawing()
 	}
 }
 
-active_character :: proc(g: ^Game_State) -> ^Character_Sprite {
-	if len(g.characters) == 0 {
-		return nil
+toggle_fullscreen :: proc() {
+	if !rl.IsWindowFullscreen() {
+		monitor := rl.GetCurrentMonitor()
+		rl.SetWindowSize(rl.GetMonitorWidth(monitor), rl.GetMonitorHeight(monitor))
+		rl.ToggleFullscreen()
+	} else {
+		rl.ToggleFullscreen()
+		rl.SetWindowSize(WINDOW_WIDTH, WINDOW_HEIGHT)
 	}
-	return &g.characters[g.active_character % len(g.characters)]
 }
 
 switch_scene :: proc(g: ^Game_State, next: Scene) {
-	if g.scene == .Side_Dialogue && next == .Driving_Forward && len(g.characters) > 0 {
-		g.active_character = (g.active_character + 1) % len(g.characters)
-	}
-
 	g.scene = next
 	g.idle_timer = 0
 
-	// Keep layered animations in sync when entering a scene
 	switch next {
 	case .Driving_Forward:
+		g.road_prompt_phase = .Hidden
+		g.road_prompt_timer = 0
+		g.road_prompt_alpha = 0
 		reset_sprite_anim(&g.bg_road)
 	case .Side_Dialogue:
 		reset_sprite_anim(&g.bg_car)
-		if ch := active_character(g); ch != nil {
-			reset_sprite_anim(&ch.anim)
+		if g.has_passenger {
+			reset_sprite_anim(&g.passenger.anim)
 		}
 	}
 }
@@ -95,23 +126,138 @@ toggle_scene :: proc(g: ^Game_State) {
 	switch_scene(g, next)
 }
 
-draw_switch_scene_button :: proc(g: ^Game_State) {
-	btn := rl.Rectangle{
-		x      = WINDOW_WIDTH - 220,
-		y      = WINDOW_HEIGHT - 68,
-		width  = 196,
-		height = 46,
+update_road_prompt :: proc(g: ^Game_State, dt: f32) {
+	switch g.road_prompt_phase {
+	case .Hidden:
+		g.road_prompt_alpha = 0
+		g.road_prompt_timer += dt
+		if g.road_prompt_timer >= ROAD_PROMPT_INTERVAL {
+			g.road_prompt_phase = .Fading_In
+			g.road_prompt_timer = 0
+		}
+	case .Fading_In:
+		g.road_prompt_alpha = min(f32(1.0), g.road_prompt_alpha + dt / ROAD_PROMPT_FADE)
+		if g.road_prompt_alpha >= 1.0 {
+			g.road_prompt_phase = .Visible
+			g.road_prompt_timer = 0
+		}
+	case .Visible:
+		g.road_prompt_alpha = 1.0
+		g.road_prompt_timer += dt
+		if g.road_prompt_timer >= ROAD_PROMPT_DURATION {
+			g.road_prompt_phase = .Fading_Out
+			g.road_prompt_timer = 0
+		}
+	case .Fading_Out:
+		g.road_prompt_alpha = max(f32(0.0), g.road_prompt_alpha - dt / ROAD_PROMPT_FADE)
+		if g.road_prompt_alpha <= 0.0 {
+			g.road_prompt_phase = .Hidden
+			g.road_prompt_timer = 0
+		}
 	}
-	hovered := rl.CheckCollisionPointRec(rl.GetMousePosition(), btn)
+}
 
-	// Translucent grey fill
-	fill := hovered ? rl.Color{120, 120, 128, 190} : rl.Color{80, 80, 88, 145}
-	rl.DrawRectangleRec(btn, fill)
+draw_prompt_choice_button :: proc(
+	jf: JP_Font,
+	rect: rl.Rectangle,
+	label: cstring,
+	hovered: bool,
+	alpha: f32,
+) {
+	fill := hovered ? rl.Color{135, 135, 145, u8(210.0 * alpha)} : rl.Color{95, 95, 105, u8(165.0 * alpha)}
+	rl.DrawRectangleRec(rect, fill)
+	rl.DrawRectangleLinesEx(rect, 1, rl.Color{255, 255, 255, u8(85.0 * alpha)})
 
-	// Change this label to "シーン切替" any time to test Japanese directly
-	label: cstring = "Switch Scenes"
+	font_size: f32 = 20
+	text_size := measure_jp_text(jf, label, font_size)
+	text_pos := rl.Vector2{
+		rect.x + (rect.width - text_size.x) * 0.5,
+		rect.y + (rect.height - text_size.y) * 0.5,
+	}
+	draw_jp_text(jf, label, text_pos, font_size, rl.Color{255, 255, 255, u8(255.0 * alpha)})
+}
+
+draw_road_prompt_box :: proc(g: ^Game_State, sw, sh: f32) {
+	alpha := clamp(g.road_prompt_alpha, f32(0.0), f32(1.0))
+	if alpha <= 0.001 {
+		return
+	}
+
+	margin: f32 = 24
+	box_w := sw / 3.0
+	box_h := sh / 4.0
+	box := rl.Rectangle{
+		x      = sw - box_w - margin,
+		y      = sh - box_h - margin,
+		width  = box_w,
+		height = box_h,
+	}
+
+	bg_col := rl.Color{80, 80, 88, u8(145.0 * alpha)}
+	rl.DrawRectangleRec(box, bg_col)
+
+	pad_x: f32 = 18
+	pad_y: f32 = 16
+	btn_h: f32 = 40
+	btn_gap: f32 = 12
+
+	text_bounds := rl.Rectangle{
+		x      = box.x + pad_x,
+		y      = box.y + pad_y,
+		width  = box.width - pad_x * 2,
+		height = max(f32(32.0), box.height - pad_y * 2 - btn_h - 10),
+	}
+
+	text_col := rl.Color{255, 255, 255, u8(255.0 * alpha)}
+	draw_jp_text_wrapped(g.jp_font, ROAD_PROMPT_TEXT, text_bounds, 22, text_col)
+
+	// Yes / No buttons inside the bottom of the textbox
+	btn_w := (box.width - pad_x * 2 - btn_gap) * 0.5
+	btn_y := box.y + box.height - pad_y - btn_h
+
+	yes_btn := rl.Rectangle{box.x + pad_x, btn_y, btn_w, btn_h}
+	no_btn  := rl.Rectangle{box.x + pad_x + btn_w + btn_gap, btn_y, btn_w, btn_h}
+
+	interactive := (g.road_prompt_phase == .Fading_In || g.road_prompt_phase == .Visible) && alpha > 0.25
+	mouse := rl.GetMousePosition()
+	yes_hover := interactive && rl.CheckCollisionPointRec(mouse, yes_btn)
+	no_hover  := interactive && rl.CheckCollisionPointRec(mouse, no_btn)
+
+	draw_prompt_choice_button(g.jp_font, yes_btn, PROMPT_BTN_YES, yes_hover, alpha)
+	draw_prompt_choice_button(g.jp_font, no_btn, PROMPT_BTN_NO, no_hover, alpha)
+
+	if interactive && rl.IsMouseButtonPressed(.LEFT) {
+		if yes_hover {
+			g.total_rides += 1
+			pickup_random_character(g)
+			switch_scene(g, .Side_Dialogue)
+		} else if no_hover {
+			g.road_prompt_phase = .Fading_Out
+			g.road_prompt_timer = 0
+		}
+	}
+}
+
+draw_switch_scene_button :: proc(g: ^Game_State, sw, sh: f32) -> rl.Rectangle {
+	label: cstring = g.scene == .Driving_Forward ? BTN_TEXT_ROAD : BTN_TEXT_CAR
 	font_size: f32 = 22
 	text_size := measure_jp_text(g.jp_font, label, font_size)
+
+	margin: f32 = 24
+	btn_w := max(f32(196), text_size.x + 36)
+	btn_h: f32 = 46
+	btn := rl.Rectangle{
+		x      = margin,
+		y      = sh - margin - btn_h,
+		width  = btn_w,
+		height = btn_h,
+	}
+
+	hovered := rl.CheckCollisionPointRec(rl.GetMousePosition(), btn)
+	fill := hovered ? rl.Color{130, 130, 140, 200} : rl.Color{90, 90, 100, 165}
+	rl.DrawRectangleRec(btn, fill)
+	rl.DrawRectangleLinesEx(btn, 1, rl.Color{255, 255, 255, 70})
+
 	text_pos := rl.Vector2{
 		btn.x + (btn.width - text_size.x) * 0.5,
 		btn.y + (btn.height - text_size.y) * 0.5,
@@ -121,6 +267,7 @@ draw_switch_scene_button :: proc(g: ^Game_State) {
 	if hovered && rl.IsMouseButtonPressed(.LEFT) {
 		toggle_scene(g)
 	}
+	return btn
 }
 
 update_idle_timer :: proc(g: ^Game_State, dt: f32) {
@@ -139,7 +286,6 @@ update_idle_timer :: proc(g: ^Game_State, dt: f32) {
 	}
 }
 
-// Non-blocking pull from the background CD thread (ready for cd_reader.odin)
 sync_cd_bridge :: proc(g: ^Game_State) {
 	if !sync.mutex_try_lock(&g.bridge.mutex) {
 		return
