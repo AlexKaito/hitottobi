@@ -30,6 +30,7 @@ main :: proc() {
 
 		update_idle_timer(&g, dt)
 		update_encounter_timers(&g, dt)
+		update_corruption_layer(&g.corruption, dt)
 		sync_cd_bridge(&g)
 
 		// Fullscreen toggle: F, F11, or Alt+Enter
@@ -59,6 +60,11 @@ main :: proc() {
 			toggle_scene(&g)
 		}
 
+		// Test shortcut: trigger one corruption burst immediately
+		if rl.IsKeyPressed(.G) {
+			trigger_corruption_event(&g.corruption)
+		}
+
 		// Update active scene animations & timers
 		anim_dt := dt * g.anim_speed
 		switch g.scene {
@@ -84,6 +90,7 @@ main :: proc() {
 		switch g.scene {
 		case .Driving_Forward:
 			draw_sprite_anim(&g.bg_road, screen)
+			draw_corruption_layer(&g.corruption, screen)
 			draw_road_prompt_box(&g, sw, sh)
 		case .Side_Dialogue:
 			draw_sprite_anim(&g.bg_car, screen)
@@ -92,6 +99,7 @@ main :: proc() {
 				tint := rl.Color{255, 255, 255, u8(255.0 * alpha)}
 				draw_sprite_anim(&g.passenger.anim, screen, tint)
 			}
+			draw_corruption_layer(&g.corruption, screen)
 		}
 
 		switch_btn := draw_switch_scene_button(&g, sw, sh)

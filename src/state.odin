@@ -58,6 +58,27 @@ REPEAT_GREETING_TEXT      :: "あれ、さっきの人"
 REPEAT_GREETING_HOLD      :: f32(2.5)   // Seconds to show greeting before starting dialogue (or click box to skip)
 ENCOUNTER_RESET_TIME      :: f32(120.0) // Seconds before a character's encounter counter resets
 
+// Simulated pixel-corruption overlay settings
+CORRUPTION_INTERVAL       :: f32(100.0) // Seconds between events (600.0 = 10 minutes)
+CORRUPTION_SPREAD_INITIAL :: f32(0.99)   // Chance the next pixel is also chosen (0.5 = 50%)
+CORRUPTION_SPREAD_DECAY   :: f32(0.995)   // Multiplier per step (0.5 = 1/2, halves each step)
+
+CORRUPTION_VERTICAL_INITIAL :: f32(0.5) // Vertical chance for the pixel directly below (0.5 = 50%)
+CORRUPTION_VERTICAL_DECAY   :: f32(0.5) // Vertical multiplier per row downward (0.5 = 1/2)
+
+// Big corruption burst settings
+CORRUPTION_BIG_CHANCE         :: f32(0.20) // Chance an event is a big corruption (0.20 = 20%)
+CORRUPTION_BIG_H_INITIAL      :: f32(0.90) // Horizontal chance for neighbor pixels (0.9 = 90%)
+CORRUPTION_BIG_H_DECAY        :: f32(0.90) // Horizontal multiplier per pixel outward
+CORRUPTION_BIG_V_INITIAL      :: f32(0.99) // Vertical chance for pixel directly below (0.99 = 99%)
+CORRUPTION_BIG_V_DECAY        :: f32(0.99) // Vertical multiplier per row downward
+CORRUPTION_BIG_SHIFT_COLOR    := rl.Color{255, 0, 0, 255} // Target color to shift toward (red)
+CORRUPTION_BIG_SHIFT_STRENGTH :: f32(0.4) // 0.0 = pure random RGB, 1.0 = solid target color
+
+// Random per-event multiplier applied to horizontal and vertical decay rates
+CORRUPTION_DECAY_MULT_MIN :: f32(0.50) // Lower bound for decay multiplier
+CORRUPTION_DECAY_MULT_MAX :: f32(1.05) // Upper bound (final decay rate is clamped to [0.0, 1.0])
+
 PORTRAIT_W                :: 512
 PORTRAIT_H                :: 512
 DIALOGUE_BUF_SIZE         :: 512
@@ -149,6 +170,8 @@ Game_State :: struct {
 
 	// Japanese-capable UI / dialogue font
 	jp_font:            JP_Font,
+	// Simulated background corruption layer (shared across scenes, drawn under UI)
+	corruption:         Corruption_Layer,
 }
 
 ui_scale :: proc(sw, sh: f32) -> f32 {
@@ -160,6 +183,7 @@ init_game_state :: proc() -> Game_State {
 		scene              = .Driving_Forward,
 		anim_speed         = DEFAULT_ANIM_SPEED,
 		last_character_idx = -1,
+		
 	}
 
 	g.bridge.portrait_rgba = make([]u8, PORTRAIT_W * PORTRAIT_H * 4)
@@ -177,6 +201,9 @@ init_game_state :: proc() -> Game_State {
 	)
 	g.jp_font = load_jp_font(48, ui_glyphs)
 
+	// inside init_game_state:
+	g.corruption = init_corruption_layer(FRAME_W, FRAME_H)
+
 	return g
 }
 
@@ -185,6 +212,8 @@ destroy_game_state :: proc(g: ^Game_State) {
 	unload_game_assets(g)
 	rl.UnloadTexture(g.portrait_tex)
 	delete(g.bridge.portrait_rgba)
+	// inside destroy_game_state:
+	unload_corruption_layer(&g.corruption)
 }
 
 load_game_assets :: proc(g: ^Game_State) {
